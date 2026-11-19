@@ -1,16 +1,26 @@
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     kmax = {
       url = "github:paulgazz/kmax/v4.10";
       flake = false;
     };
   };
 
-  outputs = { nixpkgs, kmax, ... }:
+  outputs = { nixpkgs, rust-overlay, kmax, ... }:
     let
       system = "x86_64-linux";
-      pkgs = nixpkgs.legacyPackages.${system};
+      pkgs = import nixpkgs {
+        inherit system;
+        overlays = [ rust-overlay.overlays.default ];
+      };
+      rustToolchain = pkgs.rust-bin.stable.latest.minimal.override {
+        extensions = [ "rustfmt" ];
+      };
       python = pkgs.python3;
 
       # Kismet imports all parser versions, including for x86.
@@ -57,7 +67,7 @@
         ps.z3-solver
       ]);
       defaultShell = pkgs.mkShell {
-        packages = with pkgs; [ cargo rustc rustfmt pkg-config ];
+        packages = [ rustToolchain pkgs.pkg-config ];
         buildInputs = with pkgs; [ curl openssl z3 ];
       };
     in {

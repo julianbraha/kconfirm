@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0
+[package]
+name = "makeconfirm"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+makefile-lossless = "0.4"
+tempfile = "3"
+z3.workspace = true
+z3-sys = "0.13"

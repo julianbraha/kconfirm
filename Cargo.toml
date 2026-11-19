@@ -9,6 +9,7 @@ categories = ["development-tools", "config", "command-line-utilities"]
 exclude = ["assets/", "findings/"]
 version = "1.0.0"
 edition = "2024"
+rust-version.workspace = true
 
 [workspace]
 members = [
