@@ -1,6 +1,6 @@
 //! Reusable SMT-LIB exports.
 
-use crate::{TypeInfo, Z3Types};
+use crate::{KconfigType, TypeInfo, Z3Types};
 use nom_kconfig::attribute::r#type::Type;
 use std::{collections::BTreeMap, ffi::CStr, fmt::Write};
 use z3::{
@@ -38,13 +38,13 @@ pub(crate) fn export(
 
     let mut out = HEADER.to_owned();
     for (name, info) in symbols {
-        let kind = match info.kconfig_type.as_ref() {
-            Some(Type::Bool(_) | Type::DefBool(_)) => "bool",
-            Some(Type::Tristate(_) | Type::DefTristate(_)) => "tristate",
-            Some(Type::Int(_)) => "int",
-            Some(Type::Hex(_)) => "hex",
-            Some(Type::String(_)) => "string",
-            _ => return Err(format!("cannot export the Kconfig type of {name}")),
+        let kind = match info.kind() {
+            Some(KconfigType::Bool) => "bool",
+            Some(KconfigType::Tristate) => "tristate",
+            Some(KconfigType::Int) => "int",
+            Some(KconfigType::Hex) => "hex",
+            Some(KconfigType::String) => "string",
+            None => return Err(format!("cannot export the Kconfig type of {name}")),
         };
         writeln!(out, "; symbol {kind} {name}").unwrap();
     }
@@ -129,4 +129,44 @@ pub(crate) fn load(text: &str) -> Result<(Solver, BTreeMap<String, TypeInfo>), S
         ));
     }
     Ok((solver, symbols))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nom_kconfig::{KconfigFile, KconfigInput, entry::Source, parse_kconfig};
+
+    #[test]
+    fn smt_lib_preserves_all_five_kconfig_types() {
+        let input = "\
+config ENABLED
+    def_bool y
+config DRIVER
+    def_tristate n
+config COUNT
+    int
+config ADDRESS
+    hex
+config LABEL
+    string
+";
+        let file = KconfigFile::new(".".into(), "Kconfig".into());
+        let (_, ast) = parse_kconfig(KconfigInput::new_extra(input, file)).unwrap();
+        let model = crate::encode_source(Source {
+            kconfigs: vec![ast],
+        });
+        let text = export(model.solver(), model.symbols()).unwrap();
+        let (_, loaded) = load(&text).unwrap();
+        for (name, tag, kind) in [
+            ("ENABLED", "bool", KconfigType::Bool),
+            ("DRIVER", "tristate", KconfigType::Tristate),
+            ("COUNT", "int", KconfigType::Int),
+            ("ADDRESS", "hex", KconfigType::Hex),
+            ("LABEL", "string", KconfigType::String),
+        ] {
+            assert_eq!(model.symbols()[name].kind(), Some(kind));
+            assert!(text.contains(&format!("; symbol {tag} {name}\n")));
+            assert_eq!(loaded[name].kind(), Some(kind));
+        }
+    }
 }

@@ -16,6 +16,16 @@ use nom_kconfig::{
 use z3::ast::{Int, String as Z3String};
 use z3_ternary::Ternary;
 
+/// The Kconfig value type of a symbol. Several types share a Z3 representation.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum KconfigType {
+    Bool,
+    Tristate,
+    Int,
+    Hex,
+    String,
+}
+
 #[derive(Clone, Debug)]
 pub enum Z3Types {
     String(Z3String),
@@ -50,6 +60,20 @@ pub struct TypeInfo {
     pub selected_by: BTreeMap<String, Vec<Option<Expression>>>,
     pub implied_by: BTreeMap<String, Vec<Option<Expression>>>,
     pub definition: Option<AttributeDef>,
+}
+
+impl TypeInfo {
+    /// Get the value type without the prompt or default expression.
+    /// A symbol with no type declaration returns `None`.
+    pub fn kind(&self) -> Option<KconfigType> {
+        Some(match self.kconfig_type.as_ref()? {
+            Type::Bool(_) | Type::DefBool(_) => KconfigType::Bool,
+            Type::Tristate(_) | Type::DefTristate(_) => KconfigType::Tristate,
+            Type::Int(_) | Type::DefInt(_) => KconfigType::Int,
+            Type::Hex(_) | Type::DefHex(_) => KconfigType::Hex,
+            Type::String(_) | Type::DefString(_) => KconfigType::String,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default)]

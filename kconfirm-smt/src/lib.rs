@@ -1,4 +1,4 @@
-pub use crate::symbol_table::{AttributeDef, TypeInfo, Z3Types};
+pub use crate::symbol_table::{AttributeDef, KconfigType, TypeInfo, Z3Types};
 use crate::symbol_table::{ChoiceData, SymbolTable};
 use kconfirm_desugar::desugar_kconfig;
 use log::{debug, error, info, warn};
