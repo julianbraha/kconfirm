@@ -475,7 +475,7 @@ fn encode(mut symbol_table: SymbolTable) -> SmtModel {
         .modules_option
         .as_ref()
         .and_then(|symbol| new_symtab.get(symbol))
-        .and_then(|info| info.z3_type.clone())
+        .and_then(|info| info.z3_type.as_ref())
         .and_then(|z3_type| match z3_type {
             Z3Types::Ternary(pair) => Some(pair.gt_n()),
             _ => None,
@@ -549,7 +549,7 @@ fn encode(mut symbol_table: SymbolTable) -> SmtModel {
     // forward direction (min(selector, cond) <= selectee), so no separate
     // forward implications are asserted.
     for (symbol, type_info) in new_symtab.clone() {
-        let kconfig_type = type_info.clone().kconfig_type.unwrap();
+        let kconfig_type = type_info.kconfig_type.as_ref().expect("typed symbol");
 
         // a choice member is an ordinary bool symbol
         // but its value constraint is
@@ -631,14 +631,14 @@ fn encode(mut symbol_table: SymbolTable) -> SmtModel {
         // NOTE: the option's own `select`/`imply` attributes are not handled
         // here: each select/imply is recorded on the target option's
         // selected_by/implied_by, and handled there (below).
-        if let Some(attributes) = type_info.definition.clone() {
+        if let Some(attributes) = type_info.definition.as_ref() {
             // convert the kconfig dependencies into a pair.
             // kconfirm-desugar combines all dependencies into a single
             // condition, so there is at most one here.
-            dependencies_z3 = Some(match attributes.kconfig_dependencies {
+            dependencies_z3 = Some(match &attributes.kconfig_dependencies {
                 // no dependencies are always satisfied: y
                 None => Ternary::y(),
-                Some(deps) => model_condition(&new_symtab, deps),
+                Some(deps) => model_condition(&new_symtab, deps.clone()),
             });
 
             /*
@@ -647,23 +647,23 @@ fn encode(mut symbol_table: SymbolTable) -> SmtModel {
              * 2. NOT affected by 'if..endif'
              * 3. is affected by choice and menu
              */
-            prompt_visibility_z3 = Some(match attributes.visibility {
+            prompt_visibility_z3 = Some(match &attributes.visibility {
                 // Visibility:None means that it has no prompt (never visible)
                 None => Ternary::n(),
-                Some(vis) => model_condition(&new_symtab, vis),
+                Some(vis) => model_condition(&new_symtab, vis.clone()),
             });
 
-            for default_and_condition in attributes.kconfig_defaults {
+            for default_and_condition in &attributes.kconfig_defaults {
                 let default_value: Ternary = model_kconfig_or_expr(
                     &new_symtab,
                     kconfig_type.clone(), // expect default to be the same type as the config option
-                    default_and_condition.expression,
+                    default_and_condition.expression.clone(),
                 )
                 .try_into()
                 .expect("bool/tristate default values model as pairs");
 
-                let default_condition: Ternary = match default_and_condition.r#if {
-                    Some(condition) => model_condition(&new_symtab, condition),
+                let default_condition: Ternary = match &default_and_condition.r#if {
+                    Some(condition) => model_condition(&new_symtab, condition.clone()),
                     // no condition is unconditional, so evaluate to y
                     None => Ternary::y(),
                 };
@@ -673,7 +673,7 @@ fn encode(mut symbol_table: SymbolTable) -> SmtModel {
 
             // only matters for int, hex, which are skipped above
             // TODO: alarm if ranges are used for other types!
-            let _ranges = attributes.kconfig_ranges;
+            let _ranges = &attributes.kconfig_ranges;
         }
 
         // collect selects
