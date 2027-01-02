@@ -2,7 +2,7 @@
 
 use crate::{KconfigType, TypeInfo, Z3Types};
 use nom_kconfig::attribute::r#type::Type;
-use std::{collections::BTreeMap, ffi::CStr, fmt::Write};
+use std::{collections::BTreeMap, fmt::Write};
 use z3::{
     Solver,
     ast::{Int, String as Z3String},
@@ -113,15 +113,9 @@ pub(crate) fn load(text: &str) -> Result<(Solver, BTreeMap<String, TypeInfo>), S
     }
     let expected = assertion_count.ok_or("missing assertion count")?;
     let solver = Solver::new();
-    let context = solver.get_context().get_z3_context();
-    solver.from_string(body);
-    unsafe {
-        let code = z3_sys::Z3_get_error_code(context);
-        if code != z3_sys::ErrorCode::Ok {
-            let error = CStr::from_ptr(z3_sys::Z3_get_error_msg(context, code));
-            return Err(format!("invalid SMT-LIB: {}", error.to_string_lossy()));
-        }
-    }
+    solver
+        .load_smtlib2(body)
+        .map_err(|e| format!("invalid SMT-LIB: {e}"))?;
     let actual = solver.get_assertions().len();
     if actual != expected {
         return Err(format!(

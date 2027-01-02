@@ -357,7 +357,9 @@ pub fn run_model(
 
     let mut params = Params::new();
     params.set_u32("timeout", solver_timeout_ms);
-    solver.set_params(&params);
+    solver
+        .set_params(&params)
+        .map_err(|e| format!("failed to set solver timeout to {solver_timeout_ms} ms: {e}"))?;
     info!("Solver timeout (ms): {solver_timeout_ms}");
 
     let start = Instant::now();

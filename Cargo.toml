@@ -22,20 +22,14 @@ members = [
 resolver = "3"
 
 [workspace.package]
-rust-version = "1.85.1"
+rust-version = "1.88.0"
 
 [workspace.dependencies]
-nom-kconfig = { git = "https://github.com/Mcdostone/nom-kconfig.git", branch = "fix/macros-variables", default-features = false, features = [
-    "deserialize",
-    "display",
-    "hash",
-    "serialize",
-    "kconfiglib",
-] }
+nom-kconfig = { version = "0.16", features = ["kconfiglib"] }
 log = "0.4"
 env_logger = "0.11"
 libc = "0.2"
-z3 = { version = "0.21", features = ["gh-release"] }
+z3 = { version = "0.25", features = ["gh-release"] }
 
 [profile.release]
 lto = true
