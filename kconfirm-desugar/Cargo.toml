@@ -7,5 +7,3 @@ rust-version.workspace = true
 
 [dependencies]
 nom-kconfig = { workspace = true }
-log = { workspace = true }
-env_logger = { workspace = true }
