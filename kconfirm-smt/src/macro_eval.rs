@@ -60,16 +60,15 @@ impl MacroEvaluator {
     ///
     /// `arch` is the `$(ARCH)` value to evaluate under (falling back to the
     /// process environment, then `x86`)
-    pub fn new_host(linux: &Path, arch: &str) -> Self {
+    pub fn new_host(linux: &Path, arch: &str) -> Result<Self, String> {
         let linux = linux.canonicalize().unwrap_or_else(|_| linux.to_path_buf());
         let mut evaluator = MacroEvaluator {
             variables: BTreeMap::new(),
-            env: BTreeMap::new(),
+            env: Self::host_environment(&linux, arch)?,
             call_results: BTreeMap::new(),
             shell_dir: Some(linux.clone()),
             stats: MacroStats::default(),
         };
-        evaluator.env = evaluator.host_environment(&linux, arch);
 
         let include = linux.join("scripts/Kconfig.include");
         if let Err(e) = evaluator.load_kconfig_include(&include) {
@@ -78,7 +77,7 @@ impl MacroEvaluator {
                 include.display()
             );
         }
-        evaluator
+        Ok(evaluator)
     }
 
     /// An evaluator that only uses values from a dump file (`--load`): no
@@ -165,33 +164,10 @@ impl MacroEvaluator {
     /// overridable through the real process environment. Derived values
     /// (CC_VERSION_TEXT, KERNELVERSION, PAHOLE_VERSION) are computed the way
     /// the Makefile computes them.
-    fn host_environment(&mut self, linux: &Path, arch: &str) -> BTreeMap<String, String> {
-        let mut env = BTreeMap::new();
-
-        // Build tools, matching the kernel Makefile's `CC = $(CROSS_COMPILE)gcc`
-        // (and likewise LD/NM/OBJCOPY). A non-empty CROSS_COMPILE selects a
-        // cross toolchain for the $(cc-option)/$(as-instr)/$(ld-option)/…
-        // probes and CC_VERSION_TEXT, and — as in the Makefile, whose
-        // assignment overrides the environment — takes precedence over an
-        // inherited CC/LD (e.g. a nix devshell's host wrapper). So
-        // `CROSS_COMPILE=arm-linux-gnueabihf-` cross-compiles the probes; when
-        // it is unset, an explicit CC/LD wins, else the host tool. RUSTC and
-        // PAHOLE are never cross-prefixed (the Makefile does not prefix them).
+    fn host_environment(linux: &Path, arch: &str) -> Result<BTreeMap<String, String>, String> {
+        let llvm = std::env::var("LLVM").unwrap_or_default();
         let cross_compile = std::env::var("CROSS_COMPILE").unwrap_or_default();
-        let cross = (!cross_compile.is_empty()).then_some(cross_compile.as_str());
-        for (name, program) in [
-            ("CC", "gcc"),
-            ("LD", "ld"),
-            ("NM", "nm"),
-            ("OBJCOPY", "objcopy"),
-        ] {
-            let explicit = std::env::var(name).ok();
-            env.insert(
-                name.to_string(),
-                resolve_tool(cross, explicit.as_deref(), program),
-            );
-        }
-        env.insert("CROSS_COMPILE".to_string(), cross_compile.clone());
+        let mut env = build_tools(&llvm, &cross_compile)?;
         let cc = env["CC"].clone();
 
         let mut var = |name: &str, default: &str| {
@@ -232,10 +208,15 @@ impl MacroEvaluator {
         env.insert("srctree".to_string(), linux.display().to_string());
 
         // CC_VERSION_TEXT: the first line of `$(CC) --version` (Makefile)
-        env.insert(
-            "CC_VERSION_TEXT".to_string(),
-            first_line_of(linux, &format!("{cc} --version")),
-        );
+        let cc_version = first_line_of(linux, &format!("{cc} --version"));
+        if cc_version.contains("clang")
+            && env["CLANG_FLAGS"].is_empty()
+            && linux.join("scripts/Makefile.clang").is_file()
+        {
+            let flags = clang_flags(linux, &env)?;
+            env.insert("CLANG_FLAGS".to_string(), flags);
+        }
+        env.insert("CC_VERSION_TEXT".to_string(), cc_version);
         env.insert(
             "RUSTC_VERSION_TEXT".to_string(),
             first_line_of(linux, &format!("{rustc} --version 2>/dev/null")),
@@ -248,7 +229,7 @@ impl MacroEvaluator {
             ),
         );
         env.insert("KERNELVERSION".to_string(), kernel_version(linux));
-        env
+        Ok(env)
     }
 
     /// Processes scripts/Kconfig.include: make-style assignments define the
@@ -535,10 +516,85 @@ impl MacroEvaluator {
     }
 }
 
-/// Resolves a build tool the way the kernel Makefile does. A non-empty
-/// CROSS_COMPILE prefix selects the cross tool and overrides any inherited
-/// value (the Makefile's `CC = $(CROSS_COMPILE)gcc` beats the environment);
-/// otherwise an explicitly-set value wins, else the bare host program name.
+/// Kbuild selects LLVM tools before considering GNU cross prefixes or inherited host tools.
+fn build_tools(llvm: &str, cross_compile: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut env = BTreeMap::new();
+    env.insert("CROSS_COMPILE".to_string(), cross_compile.to_string());
+    if llvm.is_empty() {
+        let cross = (!cross_compile.is_empty()).then_some(cross_compile);
+        for (name, program) in [
+            ("CC", "gcc"),
+            ("LD", "ld"),
+            ("NM", "nm"),
+            ("OBJCOPY", "objcopy"),
+        ] {
+            let explicit = std::env::var(name).ok();
+            env.insert(
+                name.to_string(),
+                resolve_tool(cross, explicit.as_deref(), program),
+            );
+        }
+        return Ok(env);
+    }
+
+    let (prefix, suffix) = match llvm {
+        "1" => ("", ""),
+        dir if dir.ends_with('/') => (dir, ""),
+        version if version.starts_with('-') => ("", version),
+        _ => {
+            return Err(format!(
+                "Invalid LLVM={llvm:?}. Use LLVM=1, LLVM=/path/to/bin/ or LLVM=-21."
+            ));
+        }
+    };
+    env.insert("LLVM".to_string(), llvm.to_string());
+    for (name, tool) in [
+        ("CC", "clang"),
+        ("LD", "ld.lld"),
+        ("AR", "llvm-ar"),
+        ("NM", "llvm-nm"),
+        ("OBJCOPY", "llvm-objcopy"),
+        ("OBJDUMP", "llvm-objdump"),
+        ("READELF", "llvm-readelf"),
+        ("STRIP", "llvm-strip"),
+        ("LLVM_LINK", "llvm-link"),
+        ("HOSTCC", "clang"),
+        ("HOSTCXX", "clang++"),
+    ] {
+        env.insert(name.to_string(), format!("{prefix}{tool}{suffix}"));
+    }
+    Ok(env)
+}
+
+/// Use the selected kernel's target triples, assembler mode and warning flags.
+fn clang_flags(linux: &Path, env: &BTreeMap<String, String>) -> Result<String, String> {
+    let output = Command::new("make")
+        .current_dir(linux)
+        .envs(env)
+        .env_remove("MAKEFLAGS")
+        .env_remove("GNUMAKEFLAGS")
+        .env_remove("MAKEFILES")
+        .args([
+            "-srR",
+            "--no-print-directory",
+            "-f",
+            "scripts/Makefile.clang",
+            "--eval=.PHONY: kconfirm-flags\nkconfirm-flags: ; $(info $(CLANG_FLAGS))",
+            "kconfirm-flags",
+        ])
+        .output()
+        .map_err(|e| format!("Cannot run make to determine CLANG_FLAGS: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "Cannot determine CLANG_FLAGS for {}: {}",
+            env["SRCARCH"],
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Resolves a GNU build tool the way the kernel Makefile does.
 fn resolve_tool(cross: Option<&str>, explicit: Option<&str>, program: &str) -> String {
     match cross {
         Some(prefix) => format!("{prefix}{program}"),
@@ -840,6 +896,53 @@ mod tests {
         assert_eq!(split_assignment("a += b"), Some(("a", "+=", "b")));
         assert_eq!(split_assignment("empty :="), Some(("empty", ":=", "")));
         assert_eq!(split_assignment("no assignment"), None);
+    }
+
+    #[test]
+    fn llvm_selects_the_toolchain_independently_of_cross_compile() {
+        let tools = build_tools("1", "aarch64-linux-").unwrap();
+        assert_eq!(tools["CC"], "clang");
+        assert_eq!(tools["LD"], "ld.lld");
+        assert_eq!(tools["AR"], "llvm-ar");
+        assert_eq!(tools["NM"], "llvm-nm");
+        assert_eq!(tools["OBJCOPY"], "llvm-objcopy");
+        assert_eq!(tools["HOSTCXX"], "clang++");
+        assert_eq!(tools["CROSS_COMPILE"], "aarch64-linux-");
+
+        let tools = build_tools("/opt/llvm/bin/", "").unwrap();
+        assert_eq!(tools["CC"], "/opt/llvm/bin/clang");
+        assert_eq!(tools["AR"], "/opt/llvm/bin/llvm-ar");
+        let tools = build_tools("-21", "").unwrap();
+        assert_eq!(tools["CC"], "clang-21");
+        assert_eq!(tools["LD"], "ld.lld-21");
+        assert!(build_tools("/opt/llvm/bin", "").is_err());
+        assert!(build_tools("0", "").is_err());
+    }
+
+    #[test]
+    fn clang_flags_use_the_kernel_fragment_and_target_environment() {
+        let linux = std::env::temp_dir().join(format!("kconfirm-clang-{}", std::process::id()));
+        std::fs::create_dir(&linux).unwrap();
+        std::fs::create_dir(linux.join("scripts")).unwrap();
+        std::fs::write(
+            linux.join("scripts/Makefile.clang"),
+            "CLANG_TARGET_FLAGS_arm64 := aarch64-linux-gnu\n\
+             CLANG_FLAGS += --target=$(CLANG_TARGET_FLAGS_$(SRCARCH))\n\
+             ifeq ($(LLVM_IAS),0)\n\
+             CLANG_FLAGS += -fno-integrated-as --prefix=$(CROSS_COMPILE)\n\
+             endif\n",
+        )
+        .unwrap();
+        let mut env = build_tools("1", "aarch64-linux-").unwrap();
+        env.insert("SRCARCH".into(), "arm64".into());
+        env.insert("CLANG_FLAGS".into(), String::new());
+        env.insert("LLVM_IAS".into(), "0".into());
+        let flags = clang_flags(&linux, &env);
+        std::fs::remove_dir_all(linux).unwrap();
+        assert_eq!(
+            flags.unwrap(),
+            "--target=aarch64-linux-gnu -fno-integrated-as --prefix=aarch64-linux-"
+        );
     }
 
     #[test]

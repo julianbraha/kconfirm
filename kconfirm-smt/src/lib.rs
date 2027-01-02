@@ -215,10 +215,13 @@ pub fn build_model(
     macros: Option<MacroOptions>,
 ) -> Result<SmtModel, BuildError> {
     let mut evaluator = match &macros {
-        Some(options) => Some(match &options.load {
-            Some(path) => MacroEvaluator::from_file(path).map_err(BuildError::Preprocess)?,
-            None => MacroEvaluator::new_host(&file.root_dir, &options.arch),
-        }),
+        Some(options) => {
+            let evaluator = match &options.load {
+                Some(path) => MacroEvaluator::from_file(path),
+                None => MacroEvaluator::new_host(&file.root_dir, &options.arch),
+            };
+            Some(evaluator.map_err(BuildError::Preprocess)?)
+        }
         None => None,
     };
     if let Some(evaluator) = &evaluator {
