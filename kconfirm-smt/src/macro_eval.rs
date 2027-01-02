@@ -525,6 +525,7 @@ fn build_tools(llvm: &str, cross_compile: &str) -> Result<BTreeMap<String, Strin
         for (name, program) in [
             ("CC", "gcc"),
             ("LD", "ld"),
+            ("AR", "ar"),
             ("NM", "nm"),
             ("OBJCOPY", "objcopy"),
         ] {
@@ -957,6 +958,10 @@ mod tests {
         assert_eq!(
             resolve_tool(Some("arm-none-eabi-"), None, "ld"),
             "arm-none-eabi-ld"
+        );
+        assert_eq!(
+            build_tools("", "arm-none-eabi-").unwrap()["AR"],
+            "arm-none-eabi-ar"
         );
         // no CROSS_COMPILE: an explicit tool wins, else the host default
         assert_eq!(resolve_tool(None, Some("clang"), "gcc"), "clang");
