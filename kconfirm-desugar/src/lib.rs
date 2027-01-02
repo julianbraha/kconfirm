@@ -91,11 +91,6 @@ pub fn desugar_kconfig(source: Source) -> Vec<Entry> {
     // once keeps its `depends on`.
     let entries = merge_partial_defs::visit_entries(entries);
 
-    // run expand_depends_if again due to partial definition merging introducing more of them.
-    // TODO: is there an ordering of passes that wouldn't require a second pass of this?
-    //       im pretty sure we'd need to rework at least one of the other passes...
-    let entries = expand_depends_if::visit_entries(entries);
-
     // removes each bool/tristate config's trailing `default n`: options fall back to n
     // when no default fires, so a final `default n` never changes the option's value
     let entries = eliminate_default_n::visit_entries(entries);
