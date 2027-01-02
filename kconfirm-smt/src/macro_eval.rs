@@ -202,6 +202,7 @@ impl MacroEvaluator {
 
         var("PYTHON3", "python3");
         let rustc = var("RUSTC", "rustc");
+        var("BINDGEN", "bindgen");
         var("CLANG_FLAGS", "");
         var("USERCFLAGS", "");
         var("USERLDFLAGS", "");
