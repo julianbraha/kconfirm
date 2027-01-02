@@ -8,6 +8,7 @@ mod expand_def_type;
 mod expand_depends_if;
 mod expand_source;
 mod expand_type_prompt;
+mod guard_defaults;
 mod merge_partial_defs;
 mod rewrite_m;
 mod utils;
@@ -15,18 +16,22 @@ mod utils;
 #[cfg(test)]
 mod tests;
 
+use guard_defaults::PartialDefinitions;
 use nom_kconfig::{
     Entry,
     entry::Source, //
 };
 
-fn expand_containers(source: Source) -> Vec<Entry> {
+fn expand_containers(source: Source, definitions: PartialDefinitions) -> Vec<Entry> {
     let entries = expand_source::visit_source(source);
 
     // simplifies 'depends on X if Y' into a plain dependency, so the passes
     // below only ever see plain `depends on` attributes.
     // also asserts that there are no `source` entries
     let entries = expand_depends_if::visit_entries(entries);
+
+    // Capture the conditions on configdefault blocks before flattening ifs.
+    let entries = guard_defaults::visit_entries(entries, definitions);
 
     // adds the condition in the if entry's expression as a `depends on` of every
     // contained config, and onto the dependency list of contained menu/choice
@@ -46,7 +51,7 @@ fn expand_containers(source: Source) -> Vec<Entry> {
 /// partial definitions. Static checks need the original dependency lists and
 /// defaults (including trailing `default n`) with each definition's own scope.
 pub fn desugar_for_analysis(source: Source) -> Vec<Entry> {
-    let entries = expand_containers(source);
+    let entries = expand_containers(source, PartialDefinitions::Preserve);
     let entries = expand_type_prompt::visit_entries(entries);
     let entries = distribute_menu_visible::visit_entries(entries);
     let entries = expand_def_type::visit_entries(entries);
@@ -54,7 +59,7 @@ pub fn desugar_for_analysis(source: Source) -> Vec<Entry> {
 }
 
 pub fn desugar_kconfig(source: Source) -> Vec<Entry> {
-    let entries = expand_containers(source);
+    let entries = expand_containers(source, PartialDefinitions::Merge);
 
     // combines all of the depends-on attributes for each config option (and for
     // menu/choice containers) into a single attribute, recursively.

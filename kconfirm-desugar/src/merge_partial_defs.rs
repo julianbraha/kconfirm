@@ -17,87 +17,96 @@ use crate::utils::and_terms::and_expressions;
 // An option defined exactly once is not a partial definition and is kept unchanged,
 // `depends on` included.
 pub fn visit_entries(entries: Vec<Entry>) -> Vec<Entry> {
-    let mut definition_counts: HashMap<String, usize> = HashMap::new();
-    count_definitions(&entries, &mut definition_counts);
-
-    let mut merged_attributes: HashMap<String, Vec<Attribute>> = HashMap::new();
-    collect_merged_attributes(&entries, &definition_counts, &mut merged_attributes);
-
-    rebuild(entries, &definition_counts, &mut merged_attributes)
+    let mut definitions = HashMap::new();
+    collect_definitions(&entries, &mut definitions);
+    let mut merged = definitions
+        .into_iter()
+        .filter(|(_, parts)| parts.len() > 1)
+        .map(|(name, parts)| (name.to_owned(), Some(merge_attributes(&parts))))
+        .collect();
+    rebuild(entries, &mut merged)
 }
 
-/// Count the number of definitions of each symbol.
-fn count_definitions(entries: &[Entry], counts: &mut HashMap<String, usize>) {
-    for entry in entries {
-        match entry {
-            Entry::Config(config) | Entry::MenuConfig(config) => {
-                *counts.entry(config.symbol.clone()).or_insert(0) += 1;
-            }
-            Entry::Menu(menu) => count_definitions(&menu.entries, counts),
-            Entry::Choice(choice) => count_definitions(&choice.entries, counts),
-            _ => {}
-        }
-    }
-}
-
-/// Gather the merged attribute list of every multiply-defined symbol: each
-/// partial definition's attributes (with its own `depends on` distributed
-/// onto them) in declaration order, across container (e.g. choice) boundaries.
-fn collect_merged_attributes(
-    entries: &[Entry],
-    definition_counts: &HashMap<String, usize>,
-    merged_attributes: &mut HashMap<String, Vec<Attribute>>,
+/// Keep configdefault blocks interleaved with ordinary definitions in source order.
+fn collect_definitions<'a>(
+    entries: &'a [Entry],
+    definitions: &mut HashMap<&'a str, Vec<&'a Entry>>,
 ) {
     for entry in entries {
         match entry {
-            Entry::Config(config) | Entry::MenuConfig(config)
-                if definition_counts[&config.symbol] > 1 =>
-            {
-                let distributed = distribute_depends(config.clone());
-                merged_attributes
-                    .entry(distributed.symbol)
-                    .or_default()
-                    .extend(distributed.attributes);
+            Entry::Config(c) | Entry::MenuConfig(c) => {
+                definitions.entry(&c.symbol).or_default().push(entry);
             }
-            Entry::Menu(menu) => {
-                collect_merged_attributes(&menu.entries, definition_counts, merged_attributes)
+            Entry::ConfigDefault(c) => {
+                definitions.entry(&c.symbol).or_default().push(entry);
             }
-            Entry::Choice(choice) => {
-                collect_merged_attributes(&choice.entries, definition_counts, merged_attributes)
-            }
+            Entry::Menu(menu) => collect_definitions(&menu.entries, definitions),
+            Entry::Choice(choice) => collect_definitions(&choice.entries, definitions),
             _ => {}
         }
     }
+}
+
+fn merge_attributes(parts: &[&Entry]) -> Vec<Attribute> {
+    // A configdefault contributes attributes without defining the symbol.
+    let multiple = parts
+        .iter()
+        .filter(|part| matches!(part, Entry::Config(_) | Entry::MenuConfig(_)))
+        .nth(1)
+        .is_some();
+    let mut attributes = Vec::new();
+    for entry in parts {
+        match entry {
+            Entry::Config(config) | Entry::MenuConfig(config) if multiple => {
+                attributes.extend(distribute_depends(config.clone()).attributes);
+            }
+            Entry::Config(config) | Entry::MenuConfig(config) => {
+                attributes.extend(config.attributes.iter().cloned());
+            }
+            Entry::ConfigDefault(defaults) => {
+                attributes.extend(
+                    defaults
+                        .default_attributes
+                        .iter()
+                        .cloned()
+                        .map(Attribute::Default),
+                );
+            }
+            _ => unreachable!("only definitions and configdefault blocks were collected"),
+        }
+    }
+    attributes
 }
 
 /// Rebuild the entry tree: the merged definition is placed at the earliest definition
 /// and everything else stays where it was.
 fn rebuild(
     entries: Vec<Entry>,
-    definition_counts: &HashMap<String, usize>,
-    merged_attributes: &mut HashMap<String, Vec<Attribute>>,
+    merged_attributes: &mut HashMap<String, Option<Vec<Attribute>>>,
 ) -> Vec<Entry> {
     let mut rebuilt = Vec::new();
     for entry in entries {
         match entry {
             Entry::Config(config) => {
-                if let Some(merged) = rebuild_config(config, definition_counts, merged_attributes) {
+                if let Some(merged) = rebuild_config(config, merged_attributes) {
                     rebuilt.push(Entry::Config(merged));
                 }
             }
             Entry::MenuConfig(config) => {
-                if let Some(merged) = rebuild_config(config, definition_counts, merged_attributes) {
+                if let Some(merged) = rebuild_config(config, merged_attributes) {
                     rebuilt.push(Entry::MenuConfig(merged));
                 }
             }
             Entry::Menu(mut menu) => {
-                menu.entries = rebuild(menu.entries, definition_counts, merged_attributes);
+                menu.entries = rebuild(menu.entries, merged_attributes);
                 rebuilt.push(Entry::Menu(menu));
             }
             Entry::Choice(mut choice) => {
-                choice.entries = rebuild(choice.entries, definition_counts, merged_attributes);
+                choice.entries = rebuild(choice.entries, merged_attributes);
                 rebuilt.push(Entry::Choice(choice));
             }
+            // Already attached to the first actual definition, if any.
+            Entry::ConfigDefault(_) => {}
             Entry::If(_if) => {
                 unreachable!("if entries should have been eliminated in a previous pass")
             }
@@ -112,21 +121,15 @@ fn rebuild(
 /// attribute list; every later one yields `None` and is dropped.
 fn rebuild_config(
     config: Config,
-    definition_counts: &HashMap<String, usize>,
-    merged_attributes: &mut HashMap<String, Vec<Attribute>>,
+    merged_attributes: &mut HashMap<String, Option<Vec<Attribute>>>,
 ) -> Option<Config> {
-    if definition_counts[&config.symbol] == 1 {
-        return Some(config);
-    }
-
-    // `remove` yields the attributes exactly once, at the first occurrence;
-    // the later occurrences find nothing and are dropped.
-    merged_attributes
-        .remove(&config.symbol)
-        .map(|attributes| Config {
+    match merged_attributes.get_mut(&config.symbol) {
+        None => Some(config),
+        Some(merged) => merged.take().map(|attributes| Config {
             symbol: config.symbol,
             attributes,
-        })
+        }),
+    }
 }
 
 // Removes a partial definition's `depends on` attributes and ANDs their
@@ -169,30 +172,51 @@ pub fn distribute_depends(config: Config) -> Config {
 fn add_attribute_condition(attribute: Attribute, dependency: &Expression) -> Attribute {
     match attribute {
         Attribute::Prompt(mut prompt) => {
-            prompt.r#if = Some(add_condition(prompt.r#if, dependency));
+            prompt.r#if = Some(match prompt.r#if {
+                Some(existing) => and_expressions(existing, dependency.clone()),
+                None => dependency.clone(),
+            });
             Attribute::Prompt(prompt)
         }
         Attribute::Select(mut select) => {
-            select.r#if = Some(add_condition(select.r#if, dependency));
+            select.r#if = Some(match select.r#if {
+                Some(existing) => and_expressions(existing, dependency.clone()),
+                None => dependency.clone(),
+            });
             Attribute::Select(select)
         }
         Attribute::Imply(mut imply) => {
-            imply.r#if = Some(add_condition(imply.r#if, dependency));
+            imply.r#if = Some(match imply.r#if {
+                Some(existing) => and_expressions(existing, dependency.clone()),
+                None => dependency.clone(),
+            });
             Attribute::Imply(imply)
         }
         Attribute::Default(mut default) => {
-            default.r#if = Some(add_condition(default.r#if, dependency));
+            default.r#if = Some(match default.r#if {
+                Some(existing) => and_expressions(existing, dependency.clone()),
+                None => dependency.clone(),
+            });
             Attribute::Default(default)
         }
         Attribute::Range(mut range) => {
-            range.r#if = Some(add_condition(range.r#if, dependency));
+            range.r#if = Some(match range.r#if {
+                Some(existing) => and_expressions(existing, dependency.clone()),
+                None => dependency.clone(),
+            });
             Attribute::Range(range)
         }
         Attribute::Type(mut config_type) => {
-            config_type.r#if = Some(add_condition(config_type.r#if, dependency));
+            config_type.r#if = Some(match config_type.r#if {
+                Some(existing) => and_expressions(existing, dependency.clone()),
+                None => dependency.clone(),
+            });
             Attribute::Type(config_type)
         }
-        Attribute::Visible(visible) => Attribute::Visible(Some(add_condition(visible, dependency))),
+        Attribute::Visible(visible) => Attribute::Visible(Some(match visible {
+            Some(existing) => and_expressions(existing, dependency.clone()),
+            None => dependency.clone(),
+        })),
         Attribute::DependsOn(_) => unreachable!("depends on attributes were removed above"),
         // these attributes cannot carry an `if` condition.
         other @ (Attribute::Help(_)
@@ -201,14 +225,5 @@ fn add_attribute_condition(attribute: Attribute, dependency: &Expression) -> Att
         | Attribute::Requires(_)
         | Attribute::Option(_)
         | Attribute::Transitional) => other,
-    }
-}
-
-/// `existing && dependency`, or just `dependency` when there is no existing
-/// condition.
-fn add_condition(existing: Option<Expression>, dependency: &Expression) -> Expression {
-    match existing {
-        Some(existing) => and_expressions(existing, dependency.clone()),
-        None => dependency.clone(),
     }
 }

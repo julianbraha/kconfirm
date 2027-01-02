@@ -16,10 +16,7 @@ use nom_kconfig::attribute::{
     Term,
     range::RangeBound, //
 };
-use std::{
-    collections::HashSet,
-    num::ParseIntError, //
-};
+use std::collections::HashSet;
 
 /// The various kinds of supported checks for user selection.
 ///
@@ -201,7 +198,6 @@ impl AnalysisArgs {
     }
 }
 
-// returns an Error if a hex range bound cannot be parsed as an u64
 pub fn check_reverse_ranges(
     arch: &Option<String>,
     var_symbol: &str,
@@ -209,66 +205,35 @@ pub fn check_reverse_ranges(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
 
+    // Lint mode can only compare literal bounds.
+    let literal_bound = |bound: &RangeBound| match bound {
+        RangeBound::Number(n) => Some(i128::from(*n)),
+        RangeBound::Hex(text) => {
+            let digits = text.trim_start_matches("0x").trim_start_matches("0X");
+            i128::from_str_radix(digits, 16)
+                .inspect_err(|_| error!("couldn't parse hex range bound {text} for {var_symbol}"))
+                .ok()
+        }
+        RangeBound::Symbol(_) | RangeBound::Variable(_) | RangeBound::FunctionCall(_) => None,
+    };
+
     for range in &info.kconfig_ranges {
-        // returns an Error if a hex range bound cannot be parsed as an u64
-        fn range_bound_to_int(range_bound: &RangeBound) -> Result<i128, ParseIntError> {
-            match range_bound {
-                RangeBound::Number(b) => {
-                    return Ok(b.to_owned() as i128);
-                }
-                RangeBound::Hex(b_str) => {
-                    let trimmed = b_str.trim_start_matches("0x").trim_start_matches("0X");
-
-                    return i128::from_str_radix(trimmed, 16);
-                }
-                RangeBound::Symbol(_) | RangeBound::Variable(_) => {
-                    // TODO: need SMT solving for this case
-                    //       for now, the caller is expected not to pass these cases.
-                    unreachable!("not handling variable ranges until SMT solving");
-                }
-            }
-        }
-
-        if matches!(
-            range.lower_bound,
-            RangeBound::Symbol(_) | RangeBound::Variable(_)
-        ) || matches!(
-            range.upper_bound,
-            RangeBound::Symbol(_) | RangeBound::Variable(_)
-        ) {
-            // not handling these cases until SMT solving.
-            // don't return though, because we stil want to check the other ranges.
+        let (Some(lower), Some(upper)) = (
+            literal_bound(&range.lower_bound),
+            literal_bound(&range.upper_bound),
+        ) else {
             continue;
-        }
-
-        let maybe_lower_bound = range_bound_to_int(&range.lower_bound);
-        let maybe_upper_bound = range_bound_to_int(&range.upper_bound);
-
-        match (maybe_lower_bound, maybe_upper_bound) {
-            (Ok(lower_bound), Ok(upper_bound)) => {
-                if lower_bound > upper_bound {
-                    let message = format!(
-                        "reverse range {} for config option: {}, no value is valid",
-                        range.to_string(),
-                        var_symbol,
-                    );
-                    findings.push(Finding {
-                        severity: Severity::Warning,
-                        check: Check::ReverseRange,
-                        symbol: Some(var_symbol.to_owned()),
-                        arch: arch.to_owned(),
-                        message,
-                    });
-                }
-            }
-            (Result::Err(_), _) | (_, Result::Err(_)) => {
-                error!(
-                    "couldn't parse hex range bound as i128 for config option: {}",
-                    var_symbol
-                );
-                // still want to check the other range bounds
-                continue;
-            }
+        };
+        if lower > upper {
+            findings.push(Finding {
+                severity: Severity::Warning,
+                check: Check::ReverseRange,
+                symbol: Some(var_symbol.to_owned()),
+                arch: arch.to_owned(),
+                message: format!(
+                    "reverse range {range} for config option: {var_symbol}, no value is valid",
+                ),
+            });
         }
     }
 

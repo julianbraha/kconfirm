@@ -803,9 +803,8 @@ pub fn model_int_bound(
                 }
             }
         }
-        RangeBound::Variable(name) => {
-            warn!("range bound ${name} (macro) is not modeled; evaluates to 0");
-            z3_int::from_i64(0)
+        RangeBound::Variable(_) | RangeBound::FunctionCall(_) => {
+            unreachable!("range bound macro {bound} should have been evaluated");
         }
     }
 }
@@ -814,7 +813,7 @@ pub fn model_int_bound(
 /// intended for later conversion to an SMT integer.
 /// Unsigned, like kconfig's own strtoull-based hex parsing: values up to 0xffffffffffffffff are legal
 /// (e.g. `default 0xdead000000000000` on x86's ILLEGAL_POINTER_VALUE).
-fn parse_hex_str_to_u64(s: &str) -> Result<u64, ParseIntError> {
+pub(crate) fn parse_hex_str_to_u64(s: &str) -> Result<u64, ParseIntError> {
     let s = s
         .strip_prefix("0x")
         .or_else(|| s.strip_prefix("0X"))

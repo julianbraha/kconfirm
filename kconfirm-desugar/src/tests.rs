@@ -895,6 +895,103 @@ mod expand_depends_if_tests {
     }
 }
 
+mod guard_defaults_tests {
+    use super::*;
+    use crate::guard_defaults::{PartialDefinitions, visit_entries};
+
+    #[test]
+    fn analysis_keeps_only_the_blocks_own_conditions() {
+        let ast = nom_kconfig::Parser::default()
+            .parse_str(
+                "config SIZE
+                int
+                depends on A
+             menu \"Options\"
+                depends on BOARD
+                visible if SHOW
+             choice
+                depends on PICK
+             if FEATURE
+                configdefault SIZE
+                    default 1 if SMALL
+             endif
+             endchoice
+             endmenu
+             configdefault SIZE
+                default 2
+             config SIZE
+                depends on B\n",
+            )
+            .unwrap();
+        let entries = crate::desugar_for_analysis(nom_kconfig::entry::Source {
+            kconfigs: vec![ast],
+        });
+        let [
+            Entry::Config(_),
+            Entry::Menu(menu),
+            Entry::ConfigDefault(outside),
+            Entry::Config(_),
+        ] = entries.as_slice()
+        else {
+            panic!("{entries:?}")
+        };
+        let [Entry::Choice(choice)] = menu.entries.as_slice() else {
+            panic!("{menu:?}")
+        };
+        let [Entry::ConfigDefault(inside)] = choice.entries.as_slice() else {
+            panic!("{choice:?}")
+        };
+        assert_eq!(
+            inside.default_attributes[0].to_string(),
+            "1 if SMALL && FEATURE && BOARD && PICK"
+        );
+        assert_eq!(outside.default_attributes[0].to_string(), "2");
+    }
+
+    #[test]
+    fn merge_uses_the_full_scope_of_each_definition() {
+        let entries = visit_entries(
+            parse_entries(
+                "configdefault SIZE
+                default 1 if SMALL
+             if BOARD
+                config SIZE
+                    int
+                    depends on A
+                    depends on B
+             endif
+             menu \"Options\"
+                depends on C
+                menuconfig SIZE
+                    int \"Size\"
+             endmenu\n",
+            ),
+            PartialDefinitions::Merge,
+        );
+        let Entry::ConfigDefault(block) = &entries[0] else {
+            panic!("{entries:?}")
+        };
+        assert_eq!(
+            block.default_attributes[0].to_string(),
+            "1 if SMALL && (A && B && BOARD || C)"
+        );
+    }
+
+    #[test]
+    fn an_unconditional_definition_leaves_the_block_condition_alone() {
+        let entries = visit_entries(
+            parse_entries(
+                "config SIZE\nint\ndepends on A\nconfigdefault SIZE\ndefault 1 if SMALL\nconfig SIZE\nint\n",
+            ),
+            PartialDefinitions::Merge,
+        );
+        let Entry::ConfigDefault(block) = &entries[1] else {
+            panic!("{entries:?}")
+        };
+        assert_eq!(block.default_attributes[0].to_string(), "1 if SMALL");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // merge_partial_defs: merge every partial definition of a symbol into one
 // ---------------------------------------------------------------------------
@@ -998,6 +1095,71 @@ mod merge_partial_defs_tests {
         assert!(matches!(type_of(&y), Type::Bool(None)));
         assert_eq!(selects(&y), vec!["A"]);
         assert_eq!(defaults(&y), vec!["y"]);
+    }
+
+    #[test]
+    fn configdefault_keeps_its_scope_and_the_symbols_dependencies() {
+        let ast = nom_kconfig::Parser::default()
+            .parse_str(
+                "menu \"Options\"
+                depends on BOARD
+             if FEATURE
+                configdefault SIZE
+                    default 1 if SMALL
+                    default 2
+             endif
+             endmenu
+             config SIZE
+                int
+                depends on ENABLED
+                default 3\n",
+            )
+            .unwrap();
+        let entries = crate::desugar_kconfig(nom_kconfig::entry::Source {
+            kconfigs: vec![ast],
+        });
+        let [Entry::Menu(menu), Entry::Config(config)] = entries.as_slice() else {
+            panic!("{entries:?}");
+        };
+        assert!(menu.entries.is_empty());
+        assert_eq!(depends_on(config), ["ENABLED"]);
+        assert_eq!(
+            default_attributes(config),
+            [
+                "1 if SMALL && FEATURE && BOARD",
+                "2 if FEATURE && BOARD",
+                "3"
+            ]
+        );
+    }
+
+    #[test]
+    fn configdefault_observes_all_definitions_without_creating_a_symbol() {
+        let entries = parse_entries(
+            "config SIZE
+                int
+                depends on A
+                default 1
+             configdefault SIZE
+                default 2 if EXTRA
+             config SIZE
+                depends on B
+                default 3
+             configdefault UNDEFINED
+                default 4\n",
+        );
+        let entries = crate::guard_defaults::visit_entries(
+            entries,
+            crate::guard_defaults::PartialDefinitions::Merge,
+        );
+        let entries = visit_entries(entries);
+        let [Entry::Config(config)] = entries.as_slice() else {
+            panic!("{entries:?}")
+        };
+        assert_eq!(
+            default_attributes(config),
+            ["1 if A", "2 if EXTRA && (A || B)", "3 if B"]
+        );
     }
 
     #[test]

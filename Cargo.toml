@@ -25,8 +25,11 @@ resolver = "3"
 rust-version = "1.85.1"
 
 [workspace.dependencies]
-nom-kconfig = { git = "https://github.com/julianbraha/nom-kconfig", rev = "899e21e036f148c5cc97cf9a7743219f6fb9bee6", default-features = false, features = [
+nom-kconfig = { git = "https://github.com/Mcdostone/nom-kconfig.git", branch = "fix/macros-variables", default-features = false, features = [
+    "deserialize",
     "display",
+    "hash",
+    "serialize",
     "kconfiglib",
 ] }
 log = "0.4"

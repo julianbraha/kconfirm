@@ -63,7 +63,7 @@ fn range_bound_is_modeled(symbol_table: &BTreeMap<String, TypeInfo>, bound: &Ran
                 .and_then(|type_info| type_info.z3_type.as_ref()),
             Some(Z3Types::Integer(_))
         ),
-        RangeBound::Variable(_) => false,
+        RangeBound::Variable(_) | RangeBound::FunctionCall(_) => false,
     }
 }
 

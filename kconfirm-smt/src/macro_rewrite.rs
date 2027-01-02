@@ -7,7 +7,9 @@ use nom_kconfig::attribute::expression::CompareOperand;
 use nom_kconfig::attribute::r#macro::Macro;
 use nom_kconfig::attribute::range::RangeBound;
 use nom_kconfig::attribute::r#type::Type;
-use nom_kconfig::attribute::{AndExpression, Atom, Attribute, Expression, OrExpression, Term};
+use nom_kconfig::attribute::{
+    AndExpression, Atom, Attribute, DefaultAttribute, Expression, OrExpression, Term,
+};
 use nom_kconfig::entry::Entry;
 use nom_kconfig::symbol::ConstantSymbol;
 
@@ -81,12 +83,11 @@ fn rewrite_entry(entry: Entry, ev: &mut MacroEvaluator) -> Entry {
             Entry::OrSource(source)
         }
         Entry::ConfigDefault(mut config_default) => {
-            config_default.default.expression =
-                rewrite_expression(config_default.default.expression, ev);
-            config_default.default.r#if = config_default
-                .default
-                .r#if
-                .map(|expr| rewrite_expression(expr, ev));
+            config_default.default_attributes = config_default
+                .default_attributes
+                .into_iter()
+                .map(|default| rewrite_default(default, ev))
+                .collect();
             Entry::ConfigDefault(config_default)
         }
         // comments, the main menu, and preprocessor statements themselves
@@ -122,11 +123,7 @@ fn rewrite_attribute(attribute: Attribute, ev: &mut MacroEvaluator) -> Attribute
             imply.r#if = imply.r#if.map(|expr| rewrite_expression(expr, ev));
             Attribute::Imply(imply)
         }
-        Attribute::Default(mut default) => {
-            default.expression = rewrite_expression(default.expression, ev);
-            default.r#if = default.r#if.map(|expr| rewrite_expression(expr, ev));
-            Attribute::Default(default)
-        }
+        Attribute::Default(default) => Attribute::Default(rewrite_default(default, ev)),
         Attribute::Visible(visible) => {
             Attribute::Visible(visible.map(|expr| rewrite_expression(expr, ev)))
         }
@@ -153,6 +150,12 @@ fn rewrite_attribute(attribute: Attribute, ev: &mut MacroEvaluator) -> Attribute
         // expressions (identity)
         other => other,
     }
+}
+
+fn rewrite_default(mut default: DefaultAttribute, ev: &mut MacroEvaluator) -> DefaultAttribute {
+    default.expression = rewrite_expression(default.expression, ev);
+    default.r#if = default.r#if.map(|expr| rewrite_expression(expr, ev));
+    default
 }
 
 fn rewrite_expression(expr: Expression, ev: &mut MacroEvaluator) -> Expression {
@@ -217,30 +220,27 @@ fn rewrite_compare_operand(operand: CompareOperand, ev: &mut MacroEvaluator) -> 
 }
 
 fn rewrite_range_bound(bound: RangeBound, ev: &mut MacroEvaluator) -> RangeBound {
-    match bound {
-        RangeBound::Variable(name) => {
-            // the parser stores the reference; normalize to the bare name
-            let bare = name
-                .strip_prefix("$(")
-                .and_then(|n| n.strip_suffix(')'))
-                .unwrap_or(&name);
-            match ev.eval_macro(&Macro::Variable(bare.to_string())) {
-                Ok(text) if text.starts_with("0x") || text.starts_with("0X") => {
-                    RangeBound::Hex(text)
-                }
-                Ok(text) => match text.parse::<i64>() {
-                    Ok(number) => RangeBound::Number(number),
-                    Err(_) => {
-                        warn!("range bound $({bare}) evaluated to non-numeric {text:?}");
-                        RangeBound::Variable(name)
-                    }
-                },
-                Err(e) => {
-                    warn!("range bound not evaluated: {e}");
-                    RangeBound::Variable(name)
-                }
-            }
+    let reference = match &bound {
+        RangeBound::Variable(name) => Macro::Variable(name.clone()),
+        RangeBound::FunctionCall(call) => Macro::FunctionCall(call.clone()),
+        _ => return bound,
+    };
+    let expanded = match ev.eval_macro(&reference) {
+        Ok(text) => text,
+        Err(e) => {
+            warn!("range bound not evaluated: {e}");
+            return bound;
         }
-        other => other,
+    };
+    let text = expanded.trim();
+    if let Ok(number) = text.parse::<i64>() {
+        return RangeBound::Number(number);
     }
+    if (text.starts_with("0x") || text.starts_with("0X"))
+        && crate::kconfig_to_smt::parse_hex_str_to_u64(text).is_ok()
+    {
+        return RangeBound::Hex(text.to_owned());
+    }
+    warn!("range bound {bound} evaluated to non-numeric {text:?}");
+    bound
 }

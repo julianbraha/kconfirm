@@ -14,7 +14,10 @@ pub fn visit_source(source: Source) -> Vec<Entry> {
 
 pub fn visit_entry(entry: Entry) -> Vec<Entry> {
     return match entry {
-        Entry::Source(source) => visit_source(source),
+        Entry::Source(source)
+        | Entry::OSource(source)
+        | Entry::RSource(source)
+        | Entry::OrSource(source) => visit_source(source),
         // `source` can also appear inside these containers, so recurse to expand
         // any sources nested within them.
         Entry::If(mut r#if) => {

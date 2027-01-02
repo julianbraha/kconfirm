@@ -491,9 +491,8 @@ impl MacroEvaluator {
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    /// The variable/environment values that are safe to hand to nom-kconfig
-    /// for textual `$(NAME)` substitution while parsing (the parser's
-    /// preprocess_content replaces them anywhere in the file).
+    /// Values that nom-kconfig can expand while parsing a line without
+    /// introducing macro delimiters, quotes, or line breaks.
     pub fn safe_parser_variables(&self) -> BTreeMap<String, String> {
         let safe = |value: &str| {
             !value.is_empty()
@@ -850,6 +849,70 @@ mod tests {
         // cache hit: same source text, no re-evaluation machinery needed
         ev.env.remove("FOO");
         assert_eq!(ev.eval_macro(&m).unwrap(), "bar");
+    }
+
+    #[test]
+    fn range_macros_use_the_same_cache_as_expressions() {
+        use nom_kconfig::{Attribute, Entry, Parser, attribute::range::RangeBound};
+
+        let mut ev = bare_evaluator();
+        ev.shell_dir = None;
+        ev.assign("LOW", ":=", "-3");
+        ev.call_results
+            .insert("$(shell,echo $(LIMIT))".into(), "0x1F".into());
+        // Even a known variable stays in the cache key of an unresolved call.
+        let ast = Parser::default()
+            .var("LIMIT", "0x1F")
+            .parse_str(
+                "config SIZE
+                    int
+                    range $(LOW) $(shell,echo $(LIMIT))
+                    range $(shell,missing) 9\n",
+            )
+            .unwrap();
+        let entries = crate::macro_rewrite::rewrite_entries(ast.entries, &mut ev);
+        let [Entry::Config(config)] = entries.as_slice() else {
+            panic!("{entries:?}")
+        };
+        let [_, Attribute::Range(first), Attribute::Range(second)] = config.attributes.as_slice()
+        else {
+            panic!("{config:?}")
+        };
+        assert_eq!(first.lower_bound, RangeBound::Number(-3));
+        assert_eq!(first.upper_bound, RangeBound::Hex("0x1F".into()));
+        assert!(matches!(second.lower_bound, RangeBound::FunctionCall(_)));
+        assert_eq!(ev.stats.evaluated, 2);
+        assert_eq!(ev.stats.failed, 1);
+    }
+
+    #[test]
+    fn configdefault_rewrites_each_value_and_condition_in_order() {
+        use nom_kconfig::{Parser, entry::Source};
+        use z3::{SatResult, ast::Int};
+
+        let mut ev = bare_evaluator();
+        ev.assign("identity", "=", "$(1)");
+        let mut ast = Parser::default()
+            .parse_str(
+                "configdefault SIZE
+                default $(identity,1) if $(identity,n)
+                default $(identity,2) if $(identity,y)
+             config SIZE
+                int
+                default 3\n",
+            )
+            .unwrap();
+        ast.entries = crate::macro_rewrite::rewrite_entries(ast.entries, &mut ev);
+        assert_eq!(ev.stats.evaluated, 4);
+        let model = crate::encode_source(Source {
+            kconfigs: vec![ast],
+        });
+        assert_eq!(model.solver().check(), SatResult::Sat);
+        let wrong_value = Int::new_const("SIZE").eq(2).not();
+        assert_eq!(
+            model.solver().check_assumptions(&[wrong_value]),
+            SatResult::Unsat
+        );
     }
 
     #[test]
